@@ -7,10 +7,11 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Rode como root:  sudo bash install.sh"; exit 1
 fi
 cd "$(dirname "$0")"
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
 
 echo "==> Instalando pacotes básicos"
 apt-get update -y
-apt-get install -y curl git ca-certificates openssl
+apt-get install -y -o Dpkg::Options::=--force-confold curl git ca-certificates openssl
 
 if [ ! -f /swapfile ] && [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 1800000 ]; then
   echo "==> Criando 2 GB de swap (servidor com pouca memória)"

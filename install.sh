@@ -12,6 +12,12 @@ echo "==> Instalando pacotes básicos"
 apt-get update -y
 apt-get install -y curl git ca-certificates openssl
 
+if [ ! -f /swapfile ] && [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 1800000 ]; then
+  echo "==> Criando 2 GB de swap (servidor com pouca memória)"
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
   echo "==> Instalando Docker"
   curl -fsSL https://get.docker.com | sh

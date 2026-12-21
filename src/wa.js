@@ -1,4 +1,5 @@
 import makeWASocket, {
+  ALL_WA_PATCH_NAMES,
   Browsers,
   BufferJSON,
   downloadMediaMessage,
@@ -15,7 +16,7 @@ import path from 'node:path';
 import pino from 'pino';
 import { config } from './config.js';
 import {
-  addAlias, applyUnreadDelta, canonical, db, deleteMessage, displayName, ensureChat, insertMessage,
+  addAlias, applyListLabels, applyUnreadDelta, getSetting, setSetting, canonical, db, deleteMessage, displayName, ensureChat, insertMessage,
   insertMessages, lastSendTs, logSend, normalize, nowSec, sendsLast24h, upsertChat, upsertContact,
 } from './db.js';
 
@@ -283,6 +284,14 @@ export async function connect() {
       upsertChat({ jid: state.me, name: 'Eu (minhas notas)' });
       loadGroups();
       console.log('[whatsapp] conectado como', state.me);
+      // Uma vez: baixa de novo o "estado do app" para pegar as listas (abas) do WhatsApp
+      if (getSetting('lists_synced') !== '1') {
+        setTimeout(() => {
+          sock.resyncAppState(ALL_WA_PATCH_NAMES, true)
+            .then(() => { setSetting('lists_synced', '1'); console.log('[listas] sincronizadas;', applyListLabels(), 'etiquetas aplicadas'); })
+            .catch((e) => console.error('[listas] falha ao sincronizar', e.message));
+        }, 20000);
+      }
     }
     if (u.connection === 'close') {
       const code = u.lastDisconnect?.error?.output?.statusCode;
@@ -338,6 +347,19 @@ export async function connect() {
   });
   sock.ev.on('lid-mapping.update', (m) => {
     if (m?.lid && m?.pn) addAlias(jidNormalizedUser(m.lid), jidNormalizedUser(m.pn));
+  });
+  sock.ev.on('labels.edit', (l) => {
+    if (!l?.id) return;
+    db.prepare(`INSERT INTO wa_lists (id, name, deleted) VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, deleted = excluded.deleted`).run(String(l.id), l.name || '', l.deleted ? 1 : 0);
+    applyListLabels();
+  });
+  sock.ev.on('labels.association', ({ association, type }) => {
+    if (!association || association.type !== 'label_jid') return;
+    const jid = jidNormalizedUser(association.chatId);
+    if (type === 'add') db.prepare('INSERT OR IGNORE INTO wa_list_chats (list_id, chat_jid) VALUES (?, ?)').run(String(association.labelId), jid);
+    else db.prepare('DELETE FROM wa_list_chats WHERE list_id = ? AND chat_jid = ?').run(String(association.labelId), jid);
+    applyListLabels();
   });
   sock.ev.on('groups.update', (list) => {
     for (const g of list) if (g.id && g.subject) upsertChat({ jid: g.id, name: g.subject });

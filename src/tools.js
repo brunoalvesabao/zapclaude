@@ -322,11 +322,11 @@ export function buildServer() {
   server.registerTool('set_chat_label', {
     title: 'Etiquetar conversa',
     description: 'Põe uma etiqueta (use: esposa, filha, familia, chefe, cgna — nessa ordem de prioridade; outras etiquetas também valem) e/ou uma nota numa conversa. Fica só no seu servidor; não altera nada no WhatsApp. Etiquetas dão prioridade no resumo. Passe "" para apagar.',
-    inputSchema: { chat: z.string(), label: z.string().optional(), note: z.string().optional() },
+    inputSchema: { chat: z.string(), label: z.string().optional(), note: z.string().optional(), name: z.string().optional().describe('Nome para mostrar (ex.: "Moh"), quando o contato não está salvo') },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, safe(async ({ chat, label, note }) => {
+  }, safe(async ({ chat, label, note, name }) => {
     const jid = resolveChat(chat);
-    setChatMeta(jid, { label, note });
+    setChatMeta(jid, { label, note, name });
     return ok(`Atualizado: ${chatLabel(jid)}`);
   }));
 
@@ -433,6 +433,23 @@ export function buildServer() {
   }, safe(async ({ id }) => {
     const r = db.prepare("UPDATE reminders SET status = 'cancelado' WHERE id = ? AND status = 'pendente'").run(id);
     return ok(r.changes ? `Lembrete #${id} cancelado.` : `Não há lembrete pendente #${id}.`);
+  }));
+
+  server.registerTool('list_whatsapp_lists', {
+    title: 'Listas do WhatsApp',
+    description: 'Mostra as listas (abas) criadas no WhatsApp, como "CGNA" ou "Família", e quantas conversas há em cada. Listas com o nome de uma etiqueta (esposa, filha, familia, chefe, cgna) etiquetam suas conversas sozinhas.',
+    inputSchema: { list: z.string().optional().describe('Nome de uma lista para ver as conversas dela') },
+    annotations: RO,
+  }, safe(async ({ list }) => {
+    const lists = db.prepare('SELECT l.*, (SELECT COUNT(*) FROM wa_list_chats c WHERE c.list_id = l.id) AS n FROM wa_lists l WHERE deleted = 0 ORDER BY name').all();
+    if (!lists.length) return ok('Nenhuma lista sincronizada ainda (a sincronização roda uma vez, logo depois de conectar).');
+    if (list) {
+      const l = lists.find((x) => normalize(x.name) === normalize(list)) || lists.find((x) => normalize(x.name).includes(normalize(list)));
+      if (!l) throw new Error(`Lista "${list}" não encontrada.`);
+      const rows = db.prepare('SELECT chat_jid FROM wa_list_chats WHERE list_id = ?').all(l.id);
+      return ok(`## ${l.name} (${rows.length})\n${rows.map((r) => `• ${chatLabel(canonical(r.chat_jid))}`).join('\n')}`);
+    }
+    return ok(lists.map((l) => `• ${l.name} — ${l.n} conversa(s)`).join('\n'));
   }));
 
   // ---------- v2: mídia ----------

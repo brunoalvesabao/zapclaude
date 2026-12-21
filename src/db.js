@@ -80,6 +80,7 @@ function addColumn(table, col, def) {
 addColumn('chats', 'alert', 'INTEGER'); // NULL = automático pela etiqueta; 1 = sempre; 0 = nunca
 addColumn('chats', 'ignored', 'INTEGER'); // NULL = automático pelo nome; 1 = ignorar; 0 = nunca ignorar
 addColumn('messages', 'media_json', 'TEXT');
+addColumn('chats', 'display_name', 'TEXT'); // nome escolhido pelo usuário (vale mais que o da agenda)
 addColumn('messages', 'transcript', 'TEXT');
 db.exec(`
 CREATE TABLE IF NOT EXISTS tasks (
@@ -92,6 +93,16 @@ CREATE TABLE IF NOT EXISTS tasks (
   note TEXT,
   created_at INTEGER NOT NULL,
   done_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS wa_lists (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  deleted INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS wa_list_chats (
+  list_id TEXT NOT NULL,
+  chat_jid TEXT NOT NULL,
+  PRIMARY KEY (list_id, chat_jid)
 );
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -131,6 +142,27 @@ export function fixUnread() {
     SELECT COUNT(*) FROM messages m WHERE m.chat_jid = chats.jid AND m.from_me = 0
       AND m.ts > COALESCE((SELECT MAX(x.ts) FROM messages x WHERE x.chat_jid = chats.jid AND x.from_me = 1), 0)
   )) WHERE unread > 0`);
+}
+
+/**
+ * Listas do WhatsApp (abas como "CGNA", "Família"): conversas de uma lista cujo nome
+ * bate com uma etiqueta recebem essa etiqueta (sem trocar uma etiqueta já posta à mão).
+ */
+export function applyListLabels() {
+  const lists = db.prepare('SELECT * FROM wa_lists WHERE deleted = 0').all();
+  let n = 0;
+  for (const l of lists) {
+    const ln = normalize(l.name);
+    const label = Object.keys(LABEL_PRIORITY).find((k) => ln === k || ln.includes(k));
+    if (!label) continue;
+    const rows = db.prepare('SELECT chat_jid FROM wa_list_chats WHERE list_id = ?').all(l.id);
+    for (const r of rows) {
+      const jid = canonical(r.chat_jid);
+      ensureChat(jid);
+      n += db.prepare('UPDATE chats SET label = ? WHERE jid = ? AND label IS NULL').run(label, jid).changes;
+    }
+  }
+  return n;
 }
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
@@ -215,8 +247,9 @@ export function applyUnreadDelta(jid, delta) {
   else if (delta < 0) db.prepare('UPDATE chats SET unread = MAX(unread, 1) WHERE jid = ?').run(jid);
 }
 
-export function setChatMeta(jid, { label, note }) {
+export function setChatMeta(jid, { label, note, name }) {
   ensureChat(jid);
+  if (name !== undefined) db.prepare('UPDATE chats SET display_name = ? WHERE jid = ?').run(name || null, jid);
   if (label !== undefined) db.prepare('UPDATE chats SET label = ? WHERE jid = ?').run(label || null, jid);
   if (note !== undefined) db.prepare('UPDATE chats SET note = ? WHERE jid = ?').run(note || null, jid);
 }
@@ -267,9 +300,12 @@ export function lastSendTs() {
 // ---------- Nomes ----------
 export function displayName(jid) {
   if (!jid) return '';
-  const chat = db.prepare('SELECT name FROM chats WHERE jid = ?').get(jid);
+  const chat = db.prepare('SELECT name, display_name, note FROM chats WHERE jid = ?').get(jid);
   const contact = db.prepare('SELECT name, notify FROM contacts WHERE jid = ?').get(jid);
-  const name = contact?.name || chat?.name || contact?.notify;
+  const clean = (v) => (v && !v.includes('∙') ? v : null); // ignora nomes mascarados (+55∙∙∙)
+  const fromNote = chat?.note ? chat.note.split(/[,(]/)[0].trim() : null; // "Moh, esposa" -> "Moh"
+  const name = chat?.display_name || clean(contact?.name) || clean(chat?.name) || clean(contact?.notify)
+    || (fromNote && fromNote.length <= 30 ? fromNote : null);
   if (name) return name;
   const user = jid.split('@')[0].split(':')[0];
   return jid.endsWith('@s.whatsapp.net') ? '+' + user : user;

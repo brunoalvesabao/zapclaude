@@ -14,7 +14,8 @@ RUN git clone --depth 1 --branch ${WHISPER_VERSION} https://github.com/ggml-org/
  && cmake --build build -j 2 --target whisper-cli \
  && mkdir -p /opt/whisper && cp build/bin/whisper-cli /opt/whisper/ \
  && bash ./models/download-ggml-model.sh ${WHISPER_MODEL} /opt/whisper \
- && mv /opt/whisper/ggml-${WHISPER_MODEL}.bin /opt/whisper/ggml-base.bin
+ && if [ "${WHISPER_MODEL}" != "base" ]; then mv /opt/whisper/ggml-${WHISPER_MODEL}.bin /opt/whisper/ggml-base.bin; fi \
+ && test -s /opt/whisper/ggml-base.bin
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production TZ=America/Sao_Paulo DATA_DIR=/data PORT=3000

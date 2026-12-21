@@ -8,6 +8,9 @@ import { startScheduler } from './scheduler.js';
 import { fmt } from './time.js';
 import { buildServer } from './tools.js';
 import { connect, logout, requestPairingCode, state } from './wa.js';
+import { alertsEnabled, ntfyTopic, ntfyUrl, startAlerts } from './alerts.js';
+import { startAutoTranscribe, whisperAvailable } from './media.js';
+import { fixUnread } from './db.js';
 
 const problems = checkConfig();
 if (problems.length) {
@@ -119,6 +122,12 @@ ${!connected && qr ? `
   <code>${esc(mcpUrl)}</code>
 </div>
 <div class="card">
+  <h2>Alertas no celular / iPad</h2>
+  <p class="muted">Instale o app gratuito <b>ntfy</b> (App Store / Play Store), toque em "+", e assine o tópico abaixo (servidor padrão ntfy.sh). Guarde em segredo: quem souber o tópico recebe seus alertas.</p>
+  <code>${esc(ntfyTopic())}</code>
+  <p class="muted">Endereço completo: ${esc(ntfyUrl())} · alertas ${alertsEnabled() ? 'ligados' : 'desligados'} · transcrição de áudio ${whisperAvailable() ? 'instalada' : 'indisponível'}</p>
+</div>
+<div class="card">
   <h2>Desconectar</h2>
   <p class="muted">Encerra a sessão no WhatsApp. Também dá para remover pelo celular em Aparelhos conectados.</p>
   <form method="post" action="/painel/logout" onsubmit="return confirm('Desconectar o WhatsApp deste servidor?')">
@@ -144,4 +153,8 @@ app.listen(config.port, () => {
   console.log(`[zapclaude] ouvindo na porta ${config.port}`);
   connect().catch((e) => { console.error('[whatsapp] falha ao iniciar', e); state.lastError = e.message; });
   startScheduler();
+  startAlerts();
+  startAutoTranscribe();
+  fixUnread();
+  setInterval(() => { try { fixUnread(); } catch (e) { console.error('[unread]', e.message); } }, 10 * 60 * 1000);
 });

@@ -1,5 +1,7 @@
 import makeWASocket, {
   Browsers,
+  BufferJSON,
+  downloadMediaMessage,
   DisconnectReason,
   fetchLatestBaileysVersion,
   getContentType,
@@ -145,7 +147,13 @@ function parseMessage(msg) {
 
   if (msg.pushName && sender && !fromMe) upsertContact({ jid: sender, notify: msg.pushName });
 
+  const MEDIA_TYPES = ['audioMessage', 'imageMessage', 'documentMessage', 'documentWithCaptionMessage'];
+  const mediaJson = MEDIA_TYPES.includes(type)
+    ? JSON.stringify({ key: { remoteJid: key.remoteJid, id: key.id, fromMe: key.fromMe, participant: key.participant }, message: msg.message }, BufferJSON.replacer)
+    : null;
+
   return {
+    media_json: mediaJson,
     chat_jid: chatJid,
     id: key.id,
     from_me: fromMe ? 1 : 0,
@@ -223,6 +231,18 @@ async function loadGroups() {
   }
 }
 
+// ---------- Ganchos para mensagens novas (alertas, transcrição) ----------
+const incomingHandlers = [];
+export function onIncoming(fn) { incomingHandlers.push(fn); }
+
+/** Baixa a mídia (áudio, imagem, documento) de uma mensagem salva. */
+export async function downloadMedia(row) {
+  if (!row?.media_json) throw new Error('Essa mensagem não tem mídia salva (só mensagens recebidas depois da versão 2 ou do histórico recente).');
+  if (!sock || state.status !== 'conectado') throw new Error('WhatsApp não está conectado.');
+  const msg = JSON.parse(row.media_json, BufferJSON.reviver);
+  return downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+}
+
 // ---------- Conexão ----------
 export async function connect() {
   clearTimeout(reconnectTimer);
@@ -291,7 +311,10 @@ export async function connect() {
     for (const m of messages) {
       try {
         const p = parseMessage(m);
-        if (p) insertMessage(p);
+        if (p) {
+          insertMessage(p);
+          if (type === 'notify' && !p.from_me) for (const h of incomingHandlers) h(p);
+        }
       } catch (e) {
         logger.warn({ err: e?.message }, 'falha ao salvar mensagem');
       }

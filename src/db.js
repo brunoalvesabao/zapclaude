@@ -71,6 +71,68 @@ CREATE TABLE IF NOT EXISTS sent_log (
 );
 `);
 
+// ---------- Migrações (v2) ----------
+function addColumn(table, col, def) {
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`); } catch (e) {
+    if (!String(e.message).includes('duplicate column')) throw e;
+  }
+}
+addColumn('chats', 'alert', 'INTEGER'); // NULL = automático pela etiqueta; 1 = sempre; 0 = nunca
+addColumn('chats', 'ignored', 'INTEGER'); // NULL = automático pelo nome; 1 = ignorar; 0 = nunca ignorar
+addColumn('messages', 'media_json', 'TEXT');
+addColumn('messages', 'transcript', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  text TEXT NOT NULL,
+  chat_jid TEXT,
+  message_id TEXT,
+  due_at INTEGER,
+  status TEXT DEFAULT 'aberta',
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+`);
+
+export function getSetting(key, def = null) {
+  const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return r ? r.value : def;
+}
+export function setSetting(key, value) {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
+}
+
+// Prioridade por etiqueta (menor = mais importante)
+export const LABEL_PRIORITY = { esposa: 1, filha: 2, familia: 3, chefe: 4, cgna: 5 };
+export const ALERT_LABELS = ['esposa', 'filha', 'familia', 'chefe'];
+export const PRIORITY_SQL = `(CASE WHEN label IS NULL THEN 99 ${Object.entries(LABEL_PRIORITY).map(([k, v]) => `WHEN label = '${k}' THEN ${v}`).join(' ')} ELSE 50 END)`;
+
+// Grupos de promoção/ofertas detectados pelo nome
+const PROMO_RE = /promo|oferta|achad|descont|cupom|cupon|brech[oó]|barato|deals?\b|black ?friday|imports|compra e venda|rifas?\b|liquida|outlet|shopee|mercado ?livre|aliexpress/i;
+export function isIgnoredChat(chat) {
+  if (!chat) return false;
+  if (chat.ignored === 1) return true;
+  if (chat.ignored === 0) return false;
+  return PROMO_RE.test(chat.name || '');
+}
+
+// Correntes / spam de encaminhamento
+const CHAIN_RE = /mensagem surpresa|abra isto|abra isso|repasse (para|pra)|envie para \d+|compartilhe com \d+|n[aã]o quebre a corrente|ai-style\.co|clique no link e veja|voc[eê] foi sorteado/i;
+export const isChain = (text) => CHAIN_RE.test(text || '');
+
+/** Corrige contadores de não lidas exagerados: no máximo, o que chegou depois da sua última mensagem. */
+export function fixUnread() {
+  db.exec(`UPDATE chats SET unread = MIN(unread, (
+    SELECT COUNT(*) FROM messages m WHERE m.chat_jid = chats.jid AND m.from_me = 0
+      AND m.ts > COALESCE((SELECT MAX(x.ts) FROM messages x WHERE x.chat_jid = chats.jid AND x.from_me = 1), 0)
+  )) WHERE unread > 0`);
+}
+
 export const nowSec = () => Math.floor(Date.now() / 1000);
 
 export function normalize(s) {
@@ -170,16 +232,17 @@ export function upsertContact({ jid, name, notify }) {
 
 // ---------- Mensagens ----------
 const stmtMsgInsert = db.prepare(`INSERT INTO messages
-  (chat_jid, id, from_me, sender_jid, sender_name, ts, type, text, text_norm, quoted_id, quoted_text, mentions_me)
-  VALUES (@chat_jid, @id, @from_me, @sender_jid, @sender_name, @ts, @type, @text, @text_norm, @quoted_id, @quoted_text, @mentions_me)
+  (chat_jid, id, from_me, sender_jid, sender_name, ts, type, text, text_norm, quoted_id, quoted_text, mentions_me, media_json)
+  VALUES (@chat_jid, @id, @from_me, @sender_jid, @sender_name, @ts, @type, @text, @text_norm, @quoted_id, @quoted_text, @mentions_me, @media_json)
   ON CONFLICT(chat_jid, id) DO UPDATE SET
     text = COALESCE(excluded.text, messages.text),
     text_norm = COALESCE(excluded.text_norm, messages.text_norm),
-    type = COALESCE(excluded.type, messages.type)`);
+    type = COALESCE(excluded.type, messages.type),
+    media_json = COALESCE(excluded.media_json, messages.media_json)`);
 
 export function insertMessage(m) {
   ensureChat(m.chat_jid);
-  stmtMsgInsert.run({ ...m, text_norm: normalize(m.text) });
+  stmtMsgInsert.run({ media_json: null, ...m, text_norm: normalize(m.text) });
   db.prepare('UPDATE chats SET last_ts = MAX(last_ts, ?) WHERE jid = ?').run(m.ts, m.chat_jid);
   if (m.from_me) db.prepare('UPDATE chats SET unread = 0 WHERE jid = ?').run(m.chat_jid);
 }

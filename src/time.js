@@ -46,6 +46,11 @@ export function parseWhen(input) {
   return Math.floor((guess - off * 60000) / 1000);
 }
 
+/** Hora atual (0 a 23) no fuso configurado. */
+export function localHour(date = new Date()) {
+  return +new Intl.DateTimeFormat('en-US', { timeZone: tz(), hourCycle: 'h23', hour: '2-digit' }).format(date);
+}
+
 export function nowLocalString() {
   return fmt(Math.floor(Date.now() / 1000));
 }

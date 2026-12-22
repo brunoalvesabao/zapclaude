@@ -1,8 +1,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { config } from './config.js';
-import { canonical, db, displayName, getSetting, isChain, isIgnoredChat, normalize, nowSec, PRIORITY_SQL, sendsLast24h, setChatMeta, setSetting } from './db.js';
-import { alertPreview, alertsEnabled, ntfyUrl, push } from './alerts.js';
+import { ALERT_LABELS, canonical, db, displayName, getSetting, isChain, isIgnoredChat, normalize, nowSec, PRIORITY_SQL, sendsLast24h, setChatMeta, setSetting } from './db.js';
+import { alertPreview, alertsEnabled, criticalHours, criticalLabels, ntfyUrl, push } from './alerts.js';
 import { getDocumentText, getImage, transcribe, whisperAvailable } from './media.js';
 import { fmt, nowLocalString, parseWhen } from './time.js';
 import { markRead, react, sendText, state } from './wa.js';
@@ -511,14 +511,22 @@ export function buildServer() {
 
   server.registerTool('alert_settings', {
     title: 'Configurar alertas',
-    description: 'Mostra ou muda os alertas no celular/iPad (app ntfy). enabled liga/desliga tudo; preview=true mostra o texto da mensagem no alerta (passa pelo servidor do ntfy), false mostra só quem escreveu. test=true manda um alerta de teste.',
-    inputSchema: { enabled: z.boolean().optional(), preview: z.boolean().optional(), test: z.boolean().optional() },
+    description: 'Mostra ou muda os alertas no celular/iPad (app ntfy). enabled liga/desliga tudo; preview=true mostra o texto da mensagem no alerta (passa pelo servidor do ntfy), false mostra só quem escreveu. critical_labels escolhe quem chega como alerta crítico (toca no silencioso e com Foco; exige "Critical alerts" ligado no app), só entre critical_from e critical_to (horas de Brasília; iguais = dia inteiro). test=true manda um alerta de teste, crítico se houver alguém na lista (a qualquer hora).',
+    inputSchema: {
+      enabled: z.boolean().optional(), preview: z.boolean().optional(), test: z.boolean().optional(),
+      critical_labels: z.array(z.enum([...ALERT_LABELS, 'cgna'])).optional().describe('Ex.: ["esposa","filha"]. Lista vazia desliga os críticos.'),
+      critical_from: z.number().int().min(0).max(23).optional(), critical_to: z.number().int().min(0).max(23).optional(),
+    },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  }, safe(async ({ enabled, preview, test }) => {
+  }, safe(async ({ enabled, preview, test, critical_labels, critical_from, critical_to }) => {
     if (enabled !== undefined) setSetting('alerts_enabled', enabled ? '1' : '0');
     if (preview !== undefined) setSetting('alert_preview', preview ? '1' : '0');
-    if (test) await push('ZapClaude', 'Teste de alerta: está funcionando! ✅', { priority: 4, tags: 'white_check_mark' });
-    return ok(`Alertas: ${alertsEnabled() ? 'ligados' : 'desligados'} · texto no alerta: ${alertPreview() ? 'sim' : 'não (só quem escreveu)'}${test ? ' · teste enviado' : ''}\nPara receber: instale o app "ntfy" e assine o endereço que aparece no painel do ZapClaude.`);
+    if (critical_labels !== undefined) setSetting('critical_labels', critical_labels.join(','));
+    if (critical_from !== undefined) setSetting('critical_from', String(critical_from));
+    if (critical_to !== undefined) setSetting('critical_to', String(critical_to));
+    const crit = criticalLabels(), { from, to } = criticalHours();
+    if (test) await push('ZapClaude', `Teste de alerta${crit.length ? ' crítico' : ''}: está funcionando! ✅`, { priority: crit.length ? 5 : 4, tags: 'white_check_mark' });
+    return ok(`Alertas: ${alertsEnabled() ? 'ligados' : 'desligados'} · texto no alerta: ${alertPreview() ? 'sim' : 'não (só quem escreveu)'}${test ? ' · teste enviado' : ''}\nCríticos (tocam no silencioso): ${crit.length ? `${crit.join(', ')}, ${from === to ? 'dia inteiro' : `das ${from}h às ${to}h`}` : 'desligados'}\nPara receber: instale o app "ntfy" e assine o endereço que aparece no painel do ZapClaude.`);
   }));
 
   server.registerTool('send_to_self', {
